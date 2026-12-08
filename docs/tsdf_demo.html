@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TSDF を手で動かして理解する（2D デモ）</title>
+<style>
+  :root { --cream:#FBF7F0; --terra:#D97757; --peach:#E8C4AE; --dark:#3D3029; --mid:#7A6B63; --light:#A8978E; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--cream); color:var(--dark);
+         font-family:'Noto Sans JP','Yu Gothic UI','Meiryo',sans-serif; font-size:14px; }
+  header { padding:16px 24px 4px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--mid); line-height:1.6; }
+  .steps { display:flex; gap:10px; padding:8px 24px 12px; flex-wrap:wrap; }
+  .step { background:#fff; border:1.5px solid var(--peach); border-radius:6px; padding:6px 12px; }
+  .step b { color:var(--terra); }
+  main { display:flex; gap:18px; padding:0 24px 24px; flex-wrap:wrap; align-items:flex-start; }
+  .col { display:flex; flex-direction:column; gap:8px; }
+  canvas { background:#fff; border:1.5px solid var(--peach); border-radius:6px; display:block; }
+  .cap { color:var(--mid); font-size:13px; line-height:1.5; max-width:600px; }
+  .panel { background:#fff; border:1.5px solid var(--peach); border-radius:6px; padding:10px 14px; width:420px; }
+  .panel h3 { margin:2px 0 8px; font-size:16px; color:var(--terra); }
+  label.row { display:flex; justify-content:space-between; align-items:center; margin:6px 0; gap:8px; }
+  label.row span.v { min-width:56px; text-align:right; color:var(--mid); font-family:Consolas,monospace; }
+  input[type=range] { width:160px; accent-color:var(--terra); }
+  input[type=checkbox] { accent-color:var(--terra); }
+  select { font-size:14px; }
+  button { background:var(--terra); color:#fff; border:none; border-radius:5px; padding:6px 12px;
+           margin:3px 4px 3px 0; cursor:pointer; font-size:14px; }
+  button.sec { background:#fff; color:var(--terra); border:1.5px solid var(--terra); }
+  #info { font-family:Consolas,'Noto Sans JP',monospace; white-space:pre-wrap; line-height:1.55; min-height:200px; font-size:14px; }
+  .legend div { margin:3px 0; }
+  .sw { display:inline-block; width:14px; height:14px; vertical-align:-2px; margin-right:6px; border:1px solid #ccc; }
+  .note { color:var(--mid); font-size:13px; line-height:1.6; margin:4px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TSDF を手で動かして理解する（真上から見た 2D 版）</h1>
+  <div class="sub">部屋（壁）の中に机・椅子・壁際の棚があります。カメラを動かして「デプスを描く → ボクセルに融合 → 0 の境目を面にする」を確かめられます。
+  本物は 3D・6 方向ですが、仕組みは同じです。</div>
+</header>
+<div class="steps">
+  <div class="step"><b>①</b> 左図の黒丸（カメラ）をドラッグで移動、オレンジの丸で向きを回す</div>
+  <div class="step"><b>②</b> 下の帯グラフが、そのカメラのデプス画像（1 行分）</div>
+  <div class="step"><b>③</b>「このカメラで融合」でボクセルに値が入る</div>
+  <div class="step"><b>④</b> ボクセルにマウスを乗せると、対応する画素と計算が出る</div>
+  <div class="step"><b>⑤</b>「全カメラで自動融合」で黒い線（取り出した面）ができる</div>
+</div>
+<main>
+  <div class="col">
+    <canvas id="world"></canvas>
+    <div class="cap">マスの色＝ボクセルの値 D（ピーチ＝表面より手前で空き / 白≒0＝表面 / テラコッタ＝表面の奥 / 無色＝まだ観測なし）。
+      黒い太線が D=0 をつないだ面（Marching Squares）。点線は本当の形。</div>
+    <canvas id="strip"></canvas>
+    <div class="cap">デプス画像（カメラから見た 1 行）。左がカメラの左側。棒の高さ＝その画素のデプス（奥行き）。
+      棒の色: <b style="color:#D97757">融合に使う</b> / <b style="color:#A8978E">壁（描くが融合しない）</b> / 点線枠＝すり抜けとして捨てた画素。</div>
+  </div>
+  <div class="col">
+    <div class="panel">
+      <h3>📷 カメラ</h3>
+      <label class="row">向き θ <input id="theta" type="range" min="-180" max="180" step="1"><span class="v" id="thetaV"></span></label>
+      <button id="btnInt">このカメラで融合</button>
+      <button id="btnAuto">全カメラで自動融合</button>
+      <button id="btnStop" class="sec">停止</button>
+      <button id="btnReset" class="sec">リセット</button>
+      <div class="note" id="count"></div>
+    </div>
+    <div class="panel">
+      <h3>🖌️ デプスの作り方</h3>
+      <label class="row">方式
+        <select id="mode">
+          <option value="splat">点スプラット（今回の実装）</option>
+          <option value="ideal">理想（本当の面にレイキャスト）</option>
+        </select></label>
+      <label class="row">点の間隔 [m] <input id="spacing" type="range" min="0.03" max="0.25" step="0.01"><span class="v" id="spacingV"></span></label>
+      <label class="row">点のノイズ [m] <input id="noise" type="range" min="0" max="0.06" step="0.005"><span class="v" id="noiseV"></span></label>
+      <label class="row">円盤の大きさ [m] <input id="splat" type="range" min="0.01" max="0.15" step="0.01"><span class="v" id="splatV"></span></label>
+      <label class="row">画素数（1 行） <input id="N" type="range" min="24" max="240" step="8"><span class="v" id="NV"></span></label>
+      <label class="row">すり抜け除去 <input id="filter" type="checkbox"></label>
+      <label class="row">壁は描くが融合しない <input id="wallSkip" type="checkbox"></label>
+    </div>
+    <div class="panel">
+      <h3>🧊 TSDF</h3>
+      <label class="row">ボクセルの大きさ [m] <input id="vs" type="range" min="0.04" max="0.3" step="0.01"><span class="v" id="vsV"></span></label>
+      <label class="row">打ち切り τ [ボクセル] <input id="trunc" type="range" min="1" max="8" step="0.5"><span class="v" id="truncV"></span></label>
+      <label class="row">自動カメラの間隔 [m] <input id="camSp" type="range" min="0.5" max="2" step="0.1"><span class="v" id="camSpV"></span></label>
+      <label class="row">点を表示 <input id="showPts" type="checkbox"></label>
+      <label class="row">本当の形（点線）を表示 <input id="showTrue" type="checkbox"></label>
+      <label class="row">取り出した面（黒線）を表示 <input id="showSurf" type="checkbox"></label>
+    </div>
+    <div class="panel">
+      <h3>🔍 マウスを乗せたボクセル</h3>
+      <div id="info">左図のマスにマウスを乗せてください。</div>
+    </div>
+  </div>
+</main>
+<script>
+// Constants and state
+const WM = 6.0, HM = 4.5, S = 100;            // world size [m], px per m
+const P = { theta: 0, cx: 1.0, cy: 2.4, mode: 'splat', spacing: 0.08, noise: 0.01, splat: 0.05, N: 96,
+            filter: true, wallSkip: true, vs: 0.1, trunc: 3, camSp: 1.0, maxDepth: 8,
+            showPts: true, showTrue: true, showSurf: true };
+const ROOM = { x0: 0.3, y0: 0.3, x1: 5.7, y1: 4.2 };
+const shapes = [
+  { type: 'rect', x0: 2.0, y0: 2.6, x1: 3.6, y1: 3.3, cls: 'ns', name: '机' },
+  { type: 'rect', x0: 4.4, y0: 0.3, x1: 5.7, y1: 1.0, cls: 'ns', name: '棚（壁際）' },
+  { type: 'circle', x: 1.5, y: 1.3, r: 0.3, cls: 'ns', name: '椅子' },
+  { type: 'rect', ...ROOM, cls: 'wall', name: '壁' },
+];
+let pts = [], dm = null, nx, ny, D, Wt, nInt = 0, hover = null, drag = null, autoTimer = null, autoCams = [];
+
+// Canvas setup
+const dpr = window.devicePixelRatio || 1;
+function setup(id, w, h) {
+  const c = document.getElementById(id);
+  c.width = w * dpr; c.height = h * dpr; c.style.width = w + 'px'; c.style.height = h + 'px';
+  const ctx = c.getContext('2d'); ctx.scale(dpr, dpr); return [c, ctx];
+}
+const [world, wc] = setup('world', WM * S, HM * S);
+const [strip, sc] = setup('strip', WM * S, 170);
+
+// Random numbers (fixed seed so the scene is stable)
+function rngFactory(seed) {
+  return function () {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function gauss(r) { return Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()); }
+
+// Point cloud sampled on shape outlines (stands in for points sampled from gaussians)
+function onRoomEdge(x, y) {
+  return Math.abs(x - ROOM.x0) < 0.03 || Math.abs(x - ROOM.x1) < 0.03 || Math.abs(y - ROOM.y0) < 0.03 || Math.abs(y - ROOM.y1) < 0.03;
+}
+function genPoints() {
+  const r = rngFactory(7);
+  pts = [];
+  const add = (x, y, cls) => {
+    if (cls === 'ns' && onRoomEdge(x, y)) return;
+    pts.push({ x: x + gauss(r) * P.noise, y: y + gauss(r) * P.noise, cls });
+  };
+  for (const s of shapes) {
+    if (s.type === 'rect') {
+      const E = [[s.x0, s.y0, s.x1, s.y0], [s.x1, s.y0, s.x1, s.y1], [s.x1, s.y1, s.x0, s.y1], [s.x0, s.y1, s.x0, s.y0]];
+      for (const [a, b, c, d] of E) {
+        const L = Math.hypot(c - a, d - b), n = Math.max(1, Math.round(L / P.spacing));
+        for (let k = 0; k < n; k++) {
+          const t = (k + 0.5 + (r() - 0.5) * 0.7) / n;
+          add(a + t * (c - a), b + t * (d - b), s.cls);
+        }
+      }
+    } else {
+      const n = Math.max(6, Math.round(2 * Math.PI * s.r / P.spacing));
+      for (let k = 0; k < n; k++) {
+        const a = 2 * Math.PI * (k + 0.5 + (r() - 0.5) * 0.7) / n;
+        add(s.x + s.r * Math.cos(a), s.y + s.r * Math.sin(a), s.cls);
+      }
+    }
+  }
+}
+
+// Camera helpers: forward = (cos, sin), right = (-sin, cos); 90 deg FOV so f = N / 2
+function cam() {
+  const t = P.theta * Math.PI / 180, f = P.N / 2;
+  return { x: P.cx, y: P.cy, fx: Math.cos(t), fy: Math.sin(t), rx: -Math.sin(t), ry: Math.cos(t), f };
+}
+function toCam(c, x, y) {
+  const dx = x - c.x, dy = y - c.y;
+  return { z: dx * c.fx + dy * c.fy, xc: dx * c.rx + dy * c.ry };
+}
+function pixelOf(c, z, xc) { return Math.round(c.f * xc / z + P.N / 2 - 0.5); }
+
+// Ray casting against the true shapes (the ideal depth a gaussian rasterizer would approximate)
+function raySeg(ox, oy, dx, dy, x0, y0, x1, y1) {
+  const ex = x1 - x0, ey = y1 - y0, den = dx * ey - dy * ex;
+  if (Math.abs(den) < 1e-12) return Infinity;
+  const t = ((x0 - ox) * ey - (y0 - oy) * ex) / den;
+  const s = ((x0 - ox) * dy - (y0 - oy) * dx) / den;
+  return (t > 1e-6 && s >= 0 && s <= 1) ? t : Infinity;
+}
+function rayHit(ox, oy, dx, dy) {
+  let best = Infinity, cls = null;
+  for (const s of shapes) {
+    let t = Infinity;
+    if (s.type === 'rect') {
+      const E = [[s.x0, s.y0, s.x1, s.y0], [s.x1, s.y0, s.x1, s.y1], [s.x1, s.y1, s.x0, s.y1], [s.x0, s.y1, s.x0, s.y0]];
+      for (const e of E) t = Math.min(t, raySeg(ox, oy, dx, dy, ...e));
+    } else {
+      const ocx = ox - s.x, ocy = oy - s.y, b = ocx * dx + ocy * dy, cc = ocx * ocx + ocy * ocy - s.r * s.r, disc = b * b - cc;
+      if (disc >= 0) { const q = Math.sqrt(disc); t = (-b - q > 1e-6) ? -b - q : ((-b + q > 1e-6) ? -b + q : Infinity); }
+    }
+    if (t < best) { best = t; cls = s.cls; }
+  }
+  return { t: best, cls };
+}
+
+// Depth map for the current camera
+function renderDepth() {
+  const c = cam(), N = P.N;
+  const depth = new Float64Array(N).fill(Infinity), owner = new Array(N).fill(null);
+  if (P.mode === 'splat') {
+    const list = [];
+    for (const p of pts) {
+      const q = toCam(c, p.x, p.y);
+      if (q.z > 0.05 && q.z < P.maxDepth) list.push({ z: q.z, u: c.f * q.xc / q.z + N / 2 - 0.5, cls: p.cls });
+    }
+    for (const p of list) {
+      const r = Math.min(6, Math.max(1, Math.ceil(c.f * P.splat / p.z)));
+      const ui = Math.round(p.u);
+      for (let o = -r; o <= r; o++) {
+        const px = ui + o;
+        if (px >= 0 && px < N && p.z < depth[px]) { depth[px] = p.z; owner[px] = p.cls; }
+      }
+    }
+  } else {
+    for (let u = 0; u < N; u++) {
+      const a = (u + 0.5 - N / 2) / c.f;
+      let dx = c.fx + a * c.rx, dy = c.fy + a * c.ry;
+      const L = Math.hypot(dx, dy); dx /= L; dy /= L;
+      const h = rayHit(c.x, c.y, dx, dy);
+      if (h.t < Infinity) { const z = h.t * (dx * c.fx + dy * c.fy); if (z < P.maxDepth) { depth[u] = z; owner[u] = h.cls; } }
+    }
+  }
+  const state = new Array(N), used = new Float64Array(N);
+  for (let u = 0; u < N; u++) {
+    if (!isFinite(depth[u])) { state[u] = 'empty'; continue; }
+    if (P.filter && P.mode === 'splat') {
+      let m = Infinity;
+      for (let k = Math.max(0, u - 3); k <= Math.min(N - 1, u + 3); k++) m = Math.min(m, depth[k]);
+      if (depth[u] > m * 1.05 + 2 * P.splat) { state[u] = 'rejected'; continue; }
+    }
+    if (owner[u] === 'wall' && P.wallSkip) { state[u] = 'wall'; continue; }
+    state[u] = owner[u] === 'wall' ? 'wallUsed' : 'ns';
+    used[u] = depth[u];
+  }
+  dm = { depth, owner, state, used };
+}
+
+// TSDF grid
+function resetGrid() {
+  nx = Math.ceil(WM / P.vs); ny = Math.ceil(HM / P.vs);
+  D = new Float32Array(nx * ny); Wt = new Float32Array(nx * ny); nInt = 0;
+}
+function voxelUpdate(c, i, j) {
+  // Returns what this camera would write into voxel (i, j), with the reason.
+  const x = (i + 0.5) * P.vs, y = (j + 0.5) * P.vs, tau = P.trunc * P.vs;
+  const q = toCam(c, x, y);
+  if (q.z <= 0.05) return { why: 'behind', q };
+  const u = pixelOf(c, q.z, q.xc);
+  if (u < 0 || u >= P.N) return { why: 'outside', q, u };
+  const st = dm.state[u], d = dm.depth[u];
+  if (st !== 'ns' && st !== 'wallUsed') return { why: st, q, u, d };
+  const sdf = d - q.z;
+  if (sdf < -tau) return { why: 'tooDeep', q, u, d, sdf, tau };
+  return { why: 'ok', q, u, d, sdf, tau, t: Math.min(1, sdf / tau) };
+}
+function integrate() {
+  const c = cam();
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const r = voxelUpdate(c, i, j);
+    if (r.why !== 'ok') continue;
+    const k = j * nx + i;
+    D[k] = (D[k] * Wt[k] + r.t) / (Wt[k] + 1); Wt[k] += 1;
+  }
+  nInt++;
+}
+
+// Drawing
+function lerp(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
+function voxColor(d) {
+  const W = [255, 255, 255], PE = [232, 196, 174], TE = [217, 119, 87];
+  const c = d >= 0 ? lerp(W, PE, Math.min(1, d)) : lerp(W, TE, Math.min(1, -d));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+function drawWorld() {
+  const c = cam(), vsp = P.vs * S;
+  wc.clearRect(0, 0, WM * S, HM * S);
+  // Voxels
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i;
+    if (Wt[k] > 0) { wc.fillStyle = voxColor(D[k]); wc.fillRect(i * vsp, j * vsp, vsp, vsp); }
+  }
+  if (P.vs >= 0.08) {
+    wc.strokeStyle = 'rgba(168,151,142,0.18)'; wc.lineWidth = 1; wc.beginPath();
+    for (let i = 0; i <= nx; i++) { wc.moveTo(i * vsp, 0); wc.lineTo(i * vsp, HM * S); }
+    for (let j = 0; j <= ny; j++) { wc.moveTo(0, j * vsp); wc.lineTo(WM * S, j * vsp); }
+    wc.stroke();
+  }
+  // Frustum
+  const L = 9;
+  wc.fillStyle = 'rgba(232,196,174,0.18)'; wc.beginPath();
+  wc.moveTo(c.x * S, c.y * S);
+  wc.lineTo((c.x + (c.fx - c.rx) * L) * S, (c.y + (c.fy - c.ry) * L) * S);
+  wc.lineTo((c.x + (c.fx + c.rx) * L) * S, (c.y + (c.fy + c.ry) * L) * S);
+  wc.closePath(); wc.fill();
+  wc.strokeStyle = 'rgba(217,119,87,0.5)'; wc.lineWidth = 1.5; wc.beginPath();
+  wc.moveTo(c.x * S, c.y * S); wc.lineTo((c.x + (c.fx - c.rx) * L) * S, (c.y + (c.fy - c.ry) * L) * S);
+  wc.moveTo(c.x * S, c.y * S); wc.lineTo((c.x + (c.fx + c.rx) * L) * S, (c.y + (c.fy + c.ry) * L) * S);
+  wc.stroke();
+  // True shapes
+  if (P.showTrue) {
+    wc.setLineDash([6, 4]); wc.strokeStyle = '#7A6B63'; wc.lineWidth = 1.5;
+    for (const s of shapes) {
+      wc.beginPath();
+      if (s.type === 'rect') wc.rect(s.x0 * S, s.y0 * S, (s.x1 - s.x0) * S, (s.y1 - s.y0) * S);
+      else wc.arc(s.x * S, s.y * S, s.r * S, 0, 2 * Math.PI);
+      wc.stroke();
+    }
+    wc.setLineDash([]);
+    wc.fillStyle = '#7A6B63'; wc.font = '14px sans-serif';
+    wc.fillText('机', 2.65 * S, 2.98 * S); wc.fillText('棚（壁際）', 4.6 * S, 0.7 * S); wc.fillText('椅子', 1.36 * S, 1.36 * S);
+  }
+  // Extracted surface (marching squares on voxel centres)
+  if (P.showSurf) {
+    wc.strokeStyle = '#3D3029'; wc.lineWidth = 3; wc.beginPath();
+    for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const id = [j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i];
+      if (id.some(k => Wt[k] === 0)) continue;
+      const v = id.map(k => D[k]), cc = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], q = [];
+      for (let e = 0; e < 4; e++) {
+        const a = e, b = (e + 1) % 4;
+        if ((v[a] > 0) !== (v[b] > 0)) {
+          const t = v[a] / (v[a] - v[b]);
+          q.push([(cc[a][0] + t * (cc[b][0] - cc[a][0]) + 0.5) * vsp, (cc[a][1] + t * (cc[b][1] - cc[a][1]) + 0.5) * vsp]);
+        }
+      }
+      if (q.length >= 2) { wc.moveTo(...q[0]); wc.lineTo(...q[1]); }
+      if (q.length === 4) { wc.moveTo(...q[2]); wc.lineTo(...q[3]); }
+    }
+    wc.stroke();
+  }
+  // Points
+  if (P.showPts) {
+    for (const p of pts) {
+      wc.fillStyle = p.cls === 'wall' ? '#A8978E' : '#D97757';
+      wc.beginPath(); wc.arc(p.x * S, p.y * S, 2.2, 0, 2 * Math.PI); wc.fill();
+    }
+  }
+  // Where each pixel hit (depth back-projected)
+  for (let u = 0; u < P.N; u++) {
+    const d = dm.depth[u]; if (!isFinite(d)) continue;
+    const a = (u + 0.5 - P.N / 2) / c.f;
+    const x = c.x + (c.fx + a * c.rx) * d, y = c.y + (c.fy + a * c.ry) * d, st = dm.state[u];
+    if (st === 'rejected') {
+      wc.strokeStyle = '#3D3029'; wc.lineWidth = 1.5; wc.beginPath();
+      wc.moveTo(x * S - 4, y * S - 4); wc.lineTo(x * S + 4, y * S + 4); wc.moveTo(x * S + 4, y * S - 4); wc.lineTo(x * S - 4, y * S + 4); wc.stroke();
+    }
+  }
+  // Auto camera positions
+  wc.strokeStyle = 'rgba(61,48,41,0.35)'; wc.lineWidth = 1;
+  for (const p of autoCams) { wc.beginPath(); wc.moveTo(p[0] * S - 4, p[1] * S); wc.lineTo(p[0] * S + 4, p[1] * S); wc.moveTo(p[0] * S, p[1] * S - 4); wc.lineTo(p[0] * S, p[1] * S + 4); wc.stroke(); }
+  // Hovered voxel: line to the camera and the pixel ray
+  if (hover) {
+    const { i, j } = hover, x = (i + 0.5) * P.vs, y = (j + 0.5) * P.vs;
+    wc.strokeStyle = '#3D3029'; wc.lineWidth = 2.5; wc.strokeRect(i * vsp, j * vsp, vsp, vsp);
+    const r = voxelUpdate(c, i, j);
+    if (r.u !== undefined && r.u >= 0 && r.u < P.N) {
+      const a = (r.u + 0.5 - P.N / 2) / c.f, d = isFinite(dm.depth[r.u]) ? dm.depth[r.u] : 8;
+      wc.setLineDash([5, 4]); wc.strokeStyle = '#3D3029'; wc.lineWidth = 1.5; wc.beginPath();
+      wc.moveTo(c.x * S, c.y * S); wc.lineTo((c.x + (c.fx + a * c.rx) * d) * S, (c.y + (c.fy + a * c.ry) * d) * S); wc.stroke();
+      wc.setLineDash([]);
+      if (isFinite(dm.depth[r.u])) {
+        wc.fillStyle = '#3D3029'; wc.beginPath();
+        wc.arc((c.x + (c.fx + a * c.rx) * d) * S, (c.y + (c.fy + a * c.ry) * d) * S, 5, 0, 2 * Math.PI); wc.fill();
+      }
+    }
+  }
+  // Camera body and rotation handle
+  wc.fillStyle = '#3D3029'; wc.beginPath(); wc.arc(c.x * S, c.y * S, 10, 0, 2 * Math.PI); wc.fill();
+  wc.strokeStyle = '#3D3029'; wc.lineWidth = 3; wc.beginPath();
+  wc.moveTo(c.x * S, c.y * S); wc.lineTo((c.x + c.fx * 0.45) * S, (c.y + c.fy * 0.45) * S); wc.stroke();
+  wc.fillStyle = '#D97757'; wc.beginPath(); wc.arc((c.x + c.fx * 0.45) * S, (c.y + c.fy * 0.45) * S, 8, 0, 2 * Math.PI); wc.fill();
+}
+function drawStrip() {
+  const Wd = WM * S, Hd = 170, top = 14, base = 130, bw = Wd / P.N;
+  sc.clearRect(0, 0, Wd, Hd);
+  sc.strokeStyle = '#E8C4AE'; sc.lineWidth = 1; sc.beginPath(); sc.moveTo(0, base); sc.lineTo(Wd, base); sc.stroke();
+  const hu = hover ? voxelUpdate(cam(), hover.i, hover.j).u : undefined;
+  for (let u = 0; u < P.N; u++) {
+    const d = dm.depth[u]; if (!isFinite(d)) continue;
+    const h = Math.min(1, d / P.maxDepth) * (base - top), x = u * bw, st = dm.state[u];
+    if (st === 'rejected') {
+      sc.setLineDash([3, 2]); sc.strokeStyle = '#3D3029'; sc.lineWidth = 1;
+      sc.strokeRect(x + 0.5, base - h, Math.max(1, bw - 1), h); sc.setLineDash([]);
+    } else {
+      sc.fillStyle = st === 'wall' ? '#A8978E' : '#D97757';
+      sc.fillRect(x + 0.5, base - h, Math.max(1, bw - 1), h);
+    }
+  }
+  if (hu !== undefined && hu >= 0 && hu < P.N) {
+    sc.strokeStyle = '#3D3029'; sc.lineWidth = 2.5; sc.strokeRect(hu * bw, top - 4, bw, base - top + 4);
+  }
+  sc.fillStyle = '#7A6B63'; sc.font = '14px sans-serif';
+  sc.fillText('← カメラの左', 4, 152); sc.fillText('画素', Wd / 2 - 14, 152); sc.fillText('カメラの右 →', Wd - 92, 152);
+  sc.fillText('棒の高さ＝デプス（0〜' + P.maxDepth + ' m）', 4, 167);
+}
+function drawInfo() {
+  const el = document.getElementById('info');
+  if (!hover) { el.textContent = '左図のマスにマウスを乗せてください。'; return; }
+  const { i, j } = hover, k = j * nx + i, c = cam(), r = voxelUpdate(c, i, j);
+  const sgn = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
+  let s = `ボクセル (${i}, ${j})  中心 (${((i + 0.5) * P.vs).toFixed(2)}, ${((j + 0.5) * P.vs).toFixed(2)}) m\n`;
+  s += Wt[k] > 0 ? `いまの値  D = ${sgn(D[k])}   観測回数 W = ${Wt[k]}\n` : `いまの値  まだ観測なし（W = 0）\n`;
+  s += `\n─ いまのカメラで融合すると ─\n`;
+  if (r.why === 'behind') s += `カメラの後ろにある\n→ このカメラでは更新しない`;
+  else {
+    s += `① カメラ前方への距離 z_v = ${r.q.z.toFixed(2)} m\n`;
+    if (r.why === 'outside') s += `② 投影すると画素 ${r.u}（画像の外）\n→ 視野の外なので更新しない`;
+    else {
+      s += `② 投影先の画素 u = ${r.u}（下の帯で太枠）\n`;
+      if (r.why === 'empty') s += `③ その画素には何も写っていない\n→ 更新しない`;
+      else if (r.why === 'rejected') s += `③ その画素はすり抜けとして捨てた\n→ デプス 0 扱いで更新しない`;
+      else if (r.why === 'wall') s += `③ その画素は壁が写った画素\n→ 描くが融合しない（デプス 0）ので更新しない`;
+      else {
+        s += `③ その画素のデプス d = ${r.d.toFixed(2)} m\n`;
+        s += `④ d − z_v = ${sgn(r.sdf)} m`;
+        if (r.why === 'tooDeep') s += `\n→ 表面より τ (${r.tau.toFixed(2)} m) 以上奥\n→ 見えていない場所なので更新しない`;
+        else s += `  ÷ τ (${r.tau.toFixed(2)} m) → ${sgn(r.t)}${r.t >= 1 ? '（+1 で打ち切り）' : ''}\n→ ${r.t >= 0 ? '表面より手前（空き）' : '表面より奥'}。この値を D に平均で足し込む`;
+      }
+    }
+  }
+  el.textContent = s;
+}
+function redraw() { drawWorld(); drawStrip(); drawInfo(); document.getElementById('count').textContent = `融合したデプス画像: ${nInt} 枚`; }
+
+// Auto fusion over a grid of camera positions x 4 directions (6 in 3D)
+function insideObject(x, y) {
+  for (const s of shapes) {
+    if (s.cls !== 'ns') continue;
+    if (s.type === 'rect' && x > s.x0 - 0.2 && x < s.x1 + 0.2 && y > s.y0 - 0.2 && y < s.y1 + 0.2) return true;
+    if (s.type === 'circle' && Math.hypot(x - s.x, y - s.y) < s.r + 0.2) return true;
+  }
+  return false;
+}
+function startAuto() {
+  stopAuto();
+  autoCams = [];
+  for (let x = ROOM.x0 + P.camSp / 2; x < ROOM.x1; x += P.camSp)
+    for (let y = ROOM.y0 + P.camSp / 2; y < ROOM.y1; y += P.camSp)
+      if (!insideObject(x, y) && x > ROOM.x0 + 0.15 && x < ROOM.x1 - 0.15 && y > ROOM.y0 + 0.15 && y < ROOM.y1 - 0.15) autoCams.push([x, y]);
+  const queue = [];
+  for (const p of autoCams) for (const th of [0, 90, 180, -90]) queue.push([p[0], p[1], th]);
+  const tick = () => {
+    if (!queue.length) { autoTimer = null; return; }
+    const [x, y, th] = queue.shift();
+    P.cx = x; P.cy = y; P.theta = th; syncTheta();
+    renderDepth(); integrate(); redraw();
+    autoTimer = setTimeout(tick, 70);
+  };
+  tick();
+}
+function stopAuto() { if (autoTimer) clearTimeout(autoTimer); autoTimer = null; }
+
+// UI wiring
+function syncTheta() { document.getElementById('theta').value = P.theta; document.getElementById('thetaV').textContent = P.theta + '°'; }
+function bindRange(id, key, fmt, onChange) {
+  const el = document.getElementById(id), v = document.getElementById(id + 'V');
+  el.value = P[key]; v.textContent = fmt(P[key]);
+  el.addEventListener('input', () => { P[key] = parseFloat(el.value); v.textContent = fmt(P[key]); onChange(); });
+}
+function bindCheck(id, key, onChange) {
+  const el = document.getElementById(id); el.checked = P[key];
+  el.addEventListener('change', () => { P[key] = el.checked; onChange(); });
+}
+const reDepth = () => { renderDepth(); redraw(); };
+bindRange('theta', 'theta', v => v + '°', reDepth);
+bindRange('spacing', 'spacing', v => v.toFixed(2), () => { genPoints(); reDepth(); });
+bindRange('noise', 'noise', v => v.toFixed(3), () => { genPoints(); reDepth(); });
+bindRange('splat', 'splat', v => v.toFixed(2), reDepth);
+bindRange('N', 'N', v => v.toFixed(0), reDepth);
+bindRange('vs', 'vs', v => v.toFixed(2), () => { resetGrid(); hover = null; redraw(); });
+bindRange('trunc', 'trunc', v => v.toFixed(1), redraw);
+bindRange('camSp', 'camSp', v => v.toFixed(1), () => {});
+bindCheck('filter', 'filter', reDepth);
+bindCheck('wallSkip', 'wallSkip', reDepth);
+bindCheck('showPts', 'showPts', redraw);
+bindCheck('showTrue', 'showTrue', redraw);
+bindCheck('showSurf', 'showSurf', redraw);
+document.getElementById('mode').addEventListener('change', e => { P.mode = e.target.value; reDepth(); });
+document.getElementById('btnInt').addEventListener('click', () => { integrate(); redraw(); });
+document.getElementById('btnAuto').addEventListener('click', startAuto);
+document.getElementById('btnStop').addEventListener('click', stopAuto);
+document.getElementById('btnReset').addEventListener('click', () => { stopAuto(); autoCams = []; resetGrid(); redraw(); });
+
+world.addEventListener('mousedown', e => {
+  const x = e.offsetX / S, y = e.offsetY / S, c = cam();
+  if (Math.hypot(x - (c.x + c.fx * 0.45), y - (c.y + c.fy * 0.45)) < 0.15) drag = 'rot';
+  else if (Math.hypot(x - c.x, y - c.y) < 0.2) drag = 'move';
+});
+window.addEventListener('mouseup', () => { drag = null; });
+world.addEventListener('mousemove', e => {
+  const x = e.offsetX / S, y = e.offsetY / S;
+  if (drag === 'move') { P.cx = Math.min(WM - 0.05, Math.max(0.05, x)); P.cy = Math.min(HM - 0.05, Math.max(0.05, y)); renderDepth(); }
+  else if (drag === 'rot') { P.theta = Math.round(Math.atan2(y - P.cy, x - P.cx) * 180 / Math.PI); syncTheta(); renderDepth(); }
+  const i = Math.floor(x / P.vs), j = Math.floor(y / P.vs);
+  hover = (i >= 0 && i < nx && j >= 0 && j < ny) ? { i, j } : null;
+  redraw();
+});
+world.addEventListener('mouseleave', () => { hover = null; redraw(); });
+
+// Start
+genPoints(); resetGrid(); renderDepth(); syncTheta(); redraw();
+</script>
+</body>
+</html>

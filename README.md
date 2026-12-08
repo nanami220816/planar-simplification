@@ -51,6 +51,24 @@ Open3D 0.20 (Windows) の `ScalableTSDFVolume` は空メッシュを返すため
 
 主なパラメータ: `--tsdf-voxel` (0=点群ボクセル), `--tsdf-trunc-vox 4`, `--tsdf-res 384`, `--tsdf-max-depth 12`, `--tsdf-weight-min 1`。
 
+TSDF の仕組みを手で動かして確かめる 2D デモ: [docs/tsdf_demo.html](docs/tsdf_demo.html) (ブラウザで開くだけ)
+
+### NON-STRUCTURED をガウシアン密度の等値面で作る (`--ns-method density`)
+
+```powershell
+.venv\Scripts\python.exe pipeline.py data\classroom_gaussians_30k.ply --out out\classroom_density --ns-method density
+```
+
+学習なし。NON-STRUCTURED のガウシアン (中心が部屋内・最近傍点が NON-STRUCTURED・構造メッシュから `--ns-plane-margin` 以上) について
+密度 `Σ α_i exp(-½ (x-μ_i)ᵀ Σ_i⁻¹ (x-μ_i))` をボクセル格子で計算し、`--density-level` (既定 0.5) の等値面を Marching Cubes で取り出す。
+ボクセルより薄いガウシアンは半ボクセル幅まで太らせる。`--density-voxel` (0 = 点群ボクセルの半分)。
+
+| classroom (30k 面に間引き後) | 表面→点 | 点→表面 | 5cm 以内 | 時間 |
+|---|---|---|---|---|
+| Poisson | 0.038 | 0.023 | 88% | 数秒 |
+| TSDF 2.5cm/768px | 0.043 | 0.040 | 77% | 約10分 |
+| 密度 2.2cm | 0.037 | 0.027 | 90% | 約1分 |
+
 屋外: `--scene outdoor` (地面/ファサード/屋根)。`--normals gaussian` と `--flat-max` で Gaussian の最短軸法線と平たさで RANSAC 対象を絞る。
 
 ## 段階ごとの確認 (Polyscope)

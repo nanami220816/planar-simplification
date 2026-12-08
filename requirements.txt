@@ -5,3 +5,4 @@ shapely
 plyfile
 trimesh
 polyscope
+scikit-image

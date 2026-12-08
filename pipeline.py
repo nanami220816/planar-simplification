@@ -34,6 +34,7 @@ from shapely.geometry import Polygon
 
 SH_C0 = 0.28209479177387814
 DEBUG = bool(os.environ.get("PS_DEBUG"))
+GAUSS: dict = {}  # filtered input gaussians (raw frame), filled by load_gaussians
 K_HAT = np.array([0.0, 0.0, 1.0])
 
 
@@ -132,6 +133,12 @@ def load_gaussians(path: Path, min_opacity: float, max_scale_pct: float, sample:
     margin = 0.05 * (hi - lo)
     keep &= ((xyz >= lo - margin) & (xyz <= hi + margin)).all(1)
     log(f"gaussians: {len(v)} -> kept {keep.sum()} (opacity>={min_opacity})")
+    GAUSS.clear()
+    if scales is not None and "rot_0" in names and "opacity" in names:
+        # Kept for the density-field reconstruction of NON-STRUCTURED parts.
+        GAUSS.update(xyz=xyz[keep], scales=scales[keep], opacity=op[keep],
+                     rot=quat_to_rot(np.stack([v["rot_0"], v["rot_1"], v["rot_2"], v["rot_3"]], 1)
+                                     .astype(np.float64)[keep]))
     if sample and scales is not None and "rot_0" in names:
         quats = np.stack([v["rot_0"], v["rot_1"], v["rot_2"], v["rot_3"]], 1).astype(np.float64)[keep]
         spacing = float(np.linalg.norm(np.percentile(xyz[keep], 98, 0) - np.percentile(xyz[keep], 2, 0))) / voxel_div
@@ -748,8 +755,48 @@ def tsdf_surface(pts, rgb, occ_pts, lo, hi, voxel, tsdf_voxel, trunc_vox, res, c
     return mesh, cams
 
 
+def density_surface(mu, rot, scales, alpha, lo, hi, vd, level, sigma_cut=3.0, max_half=10):
+    """Extension (no training): evaluate the gaussian density field
+    sum_i alpha_i exp(-1/2 (x-mu_i)^T Sigma_i^-1 (x-mu_i)) on a voxel grid and extract the
+    iso-surface with Marching Cubes. Same field as the SuGaR / GOF level-set extraction,
+    but on the unmodified 3DGS."""
+    from skimage.measure import marching_cubes
+    lo = lo - 2 * vd
+    hi = hi + 2 * vd
+    shape = np.ceil((hi - lo) / vd).astype(int) + 1
+    log(f"density: {len(mu)} gaussians, grid {shape.tolist()} ({np.prod(shape) / 1e6:.1f} M voxels, {vd:.3f} m)")
+    # Anti-aliasing: a gaussian thinner than the voxel would fall between samples.
+    s = np.maximum(scales, 0.5 * vd)
+    inv_cov = np.einsum("nij,nj,nkj->nik", rot, 1.0 / s ** 2, rot)
+    half = np.clip(np.ceil(sigma_cut * s.max(1) / vd).astype(int), 1, max_half)
+    centre = np.round((mu - lo) / vd).astype(int)
+    grid = np.zeros(int(np.prod(shape)), np.float32)
+    for k in np.unique(half):
+        g = np.flatnonzero(half == k)
+        r = np.arange(-k, k + 1)
+        offs = np.stack(np.meshgrid(r, r, r, indexing="ij"), -1).reshape(-1, 3)
+        chunk = max(1, int(4_000_000 // len(offs)))
+        for st in range(0, len(g), chunk):
+            gi = g[st:st + chunk]
+            idx = centre[gi, None, :] + offs[None]                  # (n, m, 3)
+            d = (idx * vd + lo) - mu[gi, None, :]
+            m = np.einsum("nmi,nij,nmj->nm", d, inv_cov[gi], d)
+            val = (alpha[gi, None] * np.exp(-0.5 * m)).astype(np.float32)
+            ok = (val > 1e-4) & (idx >= 0).all(-1) & (idx < shape).all(-1)
+            flat = np.ravel_multi_index(tuple(idx[ok].T), shape)
+            np.add.at(grid, flat, val[ok])
+    grid = grid.reshape(shape)
+    log(f"density: max={grid.max():.2f}, voxels above level {level}: {(grid > level).sum()}")
+    if grid.max() <= level:
+        return o3d.geometry.TriangleMesh()
+    verts, faces, _, _ = marching_cubes(grid, level=level)
+    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts * vd + lo),
+                                     o3d.utility.Vector3iVector(faces[:, ::-1].astype(np.int32)))
+    return mesh
+
+
 def reconstruct_nonstructured(pts, rgb, room_lo, room_hi, voxel, depth, target_faces,
-                              method="poisson", occ_pts=None, tsdf_opts=None):
+                              method="poisson", occ_pts=None, tsdf_opts=None, density_opts=None):
     keep = ((pts >= room_lo) & (pts <= room_hi)).all(1)
     pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(pts[keep]))
     pcd.colors = o3d.utility.Vector3dVector(rgb[keep])
@@ -762,6 +809,10 @@ def reconstruct_nonstructured(pts, rgb, room_lo, room_hi, voxel, depth, target_f
         mesh, cams = tsdf_surface(np.asarray(pcd.points), np.asarray(pcd.colors),
                                   occ_pts if occ_pts is not None else np.zeros((0, 3)),
                                   room_lo, room_hi, voxel, **o)
+        if len(mesh.triangles) == 0:
+            return None, pcd, None, cams
+    elif method == "density":
+        mesh = density_surface(**density_opts)
         if len(mesh.triangles) == 0:
             return None, pcd, None, cams
     else:
@@ -1050,9 +1101,30 @@ def run(args) -> None:
         cam_heights=[float(h) for h in args.tsdf_cam_heights.split(",")] if args.tsdf_cam_heights
         else ([0.8, 1.6] if args.scene == "indoor" else [1.6, max(1.6, 0.5 * top_z)]),
         max_depth=args.tsdf_max_depth, weight_min=args.tsdf_weight_min)
+    density_opts = None
+    if args.ns_method == "density":
+        if not GAUSS:
+            raise SystemExit("--ns-method density needs a 3DGS ply with scale/rot/opacity")
+        # Gaussians in the aligned metric frame: mu' = (R mu + shift) s, Sigma' = s^2 R Sigma R^T.
+        mu = (GAUSS["xyz"] @ R.T + shift) * scale
+        rot = np.einsum("ij,njk->nik", R, GAUSS["rot"])
+        sc = GAUSS["scales"] * scale
+        # NON-STRUCTURED gaussians: inside the room, nearest cloud point is NON-STRUCTURED,
+        # and not lying on a structured surface.
+        sel = ((mu >= room_lo) & (mu <= room_hi)).all(1)
+        _, nn = cKDTree(pts).query(mu)
+        sel &= ~struct_mask[nn]
+        if len(structured.triangles):
+            rc = o3d.t.geometry.RaycastingScene()
+            rc.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(structured))
+            sel &= rc.compute_distance(o3d.core.Tensor(mu.astype(np.float32))).numpy() >= args.ns_plane_margin
+        log(f"density: {sel.sum()}/{len(mu)} gaussians are NON-STRUCTURED")
+        vd = args.density_voxel if args.density_voxel > 0 else max(voxel * 0.5, 0.01)
+        density_opts = dict(mu=mu[sel], rot=rot[sel], scales=sc[sel], alpha=GAUSS["opacity"][sel],
+                            lo=mu[sel].min(0), hi=mu[sel].max(0), vd=vd, level=args.density_level)
     ns_mesh, ns_pcd, ns_dense, cams = reconstruct_nonstructured(
         pts[~struct_mask], rgb_c[~struct_mask], room_lo, room_hi, voxel, args.poisson_depth, args.ns_faces,
-        method=args.ns_method, occ_pts=pts[struct_mask], tsdf_opts=tsdf_opts)
+        method=args.ns_method, occ_pts=pts[struct_mask], tsdf_opts=tsdf_opts, density_opts=density_opts)
     st.points("nonstructured_points_filtered", np.asarray(ns_pcd.points), np.asarray(ns_pcd.colors),
               "NON-STRUCTURED points (room crop + statistical outlier removal)")
     if cams is not None and len(cams):
@@ -1061,7 +1133,8 @@ def run(args) -> None:
     ns_faces = len(ns_mesh.triangles) if ns_mesh is not None else 0
     if ns_mesh is not None and ns_dense is not None:
         ns_dense.compute_vertex_normals()
-        label = "TSDF fusion" if args.ns_method == "tsdf" else "Poisson reconstruction"
+        label = {"tsdf": "TSDF fusion", "density": "Gaussian density iso-surface"}.get(
+            args.ns_method, "Poisson reconstruction")
         st.mesh(f"nonstructured_{args.ns_method}", ns_dense,
                 f"{label}, trimmed ({len(ns_dense.triangles)} faces)")
         st.mesh("nonstructured_mesh", ns_mesh, f"NON-STRUCTURED mesh, decimated ({ns_faces} faces)")
@@ -1155,8 +1228,11 @@ def main() -> None:
                     help="grow ceiling/floor rectangles by this [m] before Mesh Clipping (0 = paper)")
     ap.add_argument("--no-merge", action="store_true")
     ap.add_argument("--merge-gap-vox", type=float, default=25.0, help="max gap (in voxels) when merging fragments")
-    ap.add_argument("--ns-method", default="poisson", choices=["poisson", "tsdf"],
-                    help="NON-STRUCTURED surface: screened Poisson or TSDF fusion of virtual depth maps")
+    ap.add_argument("--ns-method", default="poisson", choices=["poisson", "tsdf", "density"],
+                    help="NON-STRUCTURED surface: screened Poisson, TSDF fusion of virtual depth maps, "
+                         "or iso-surface of the gaussian density field")
+    ap.add_argument("--density-voxel", type=float, default=0.0, help="[density] grid voxel [m] (0 = half cloud voxel)")
+    ap.add_argument("--density-level", type=float, default=0.5, help="[density] iso level of the density field")
     ap.add_argument("--tsdf-voxel", type=float, default=0.0, help="[tsdf] voxel size [m] (0 = cloud voxel)")
     ap.add_argument("--tsdf-trunc-vox", type=float, default=4.0, help="[tsdf] truncation [voxels]")
     ap.add_argument("--tsdf-res", type=int, default=384, help="[tsdf] cube face resolution [px]")
