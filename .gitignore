@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+# Input scenes, paper and generated results are large / third-party
+data/
+out/
+# Viewer / tool state
+imgui.ini
+.polyscope.ini
+.playwright-mcp/

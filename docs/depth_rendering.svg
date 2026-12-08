@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720"
+     font-family="'Noto Sans JP','Yu Gothic UI','Meiryo',sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7A6B63"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="720" fill="#FBF7F0"/>
+  <text x="30" y="38" font-size="20" font-weight="bold" fill="#3D3029">デプス画像の作り方（点群 → 仮想カメラで撮影 → TSDF に融合）</text>
+
+  <!-- Panel 1: projection -->
+  <rect x="20" y="56" width="610" height="314" rx="8" fill="#FFFFFF" stroke="#E8C4AE" stroke-width="2"/>
+  <text x="40" y="86" font-size="16" font-weight="bold" fill="#D97757">① 仮想カメラから点を投影する（真上から見た図）</text>
+  <polygon points="80,212 600,104 600,320" fill="#E8C4AE" opacity="0.25"/>
+  <line x1="80" y1="212" x2="600" y2="104" stroke="#E8C4AE" stroke-width="2"/>
+  <line x1="80" y1="212" x2="600" y2="320" stroke="#E8C4AE" stroke-width="2"/>
+  <rect x="44" y="198" width="30" height="28" rx="3" fill="#3D3029"/>
+  <polygon points="74,204 84,212 74,220" fill="#3D3029"/>
+  <text x="34" y="250" font-size="14" fill="#3D3029">カメラ</text>
+  <!-- image plane -->
+  <g fill="#FFFFFF" stroke="#D97757" stroke-width="1.5">
+    <rect x="166" y="172" width="8" height="10"/><rect x="166" y="182" width="8" height="10"/>
+    <rect x="166" y="192" width="8" height="10"/><rect x="166" y="202" width="8" height="10"/>
+    <rect x="166" y="212" width="8" height="10"/><rect x="166" y="222" width="8" height="10"/>
+    <rect x="166" y="232" width="8" height="10"/><rect x="166" y="242" width="8" height="10"/>
+  </g>
+  <text x="150" y="160" font-size="14" fill="#D97757">画像（画素の列）</text>
+  <!-- rays -->
+  <line x1="80" y1="212" x2="344" y2="200" stroke="#D97757" stroke-width="1.5" stroke-dasharray="5,4"/>
+  <line x1="80" y1="212" x2="560" y2="140" stroke="#A8978E" stroke-width="1.5" stroke-dasharray="5,4"/>
+  <circle cx="170" cy="208" r="4" fill="#D97757"/>
+  <circle cx="170" cy="198" r="4" fill="#A8978E"/>
+  <!-- desk points -->
+  <g fill="#D97757">
+    <circle cx="330" cy="190" r="4"/><circle cx="344" cy="200" r="4"/><circle cx="358" cy="188" r="4"/>
+    <circle cx="372" cy="198" r="4"/><circle cx="336" cy="214" r="4"/><circle cx="352" cy="224" r="4"/>
+    <circle cx="368" cy="214" r="4"/><circle cx="382" cy="226" r="4"/>
+  </g>
+  <text x="318" y="256" font-size="14" fill="#D97757">机（近い）</text>
+  <!-- wall points -->
+  <g fill="#A8978E">
+    <circle cx="560" cy="116" r="4"/><circle cx="560" cy="128" r="4"/><circle cx="560" cy="140" r="4"/>
+    <circle cx="560" cy="152" r="4"/><circle cx="560" cy="164" r="4"/><circle cx="560" cy="176" r="4"/>
+    <circle cx="560" cy="188" r="4"/><circle cx="560" cy="200" r="4"/><circle cx="560" cy="212" r="4"/>
+    <circle cx="560" cy="224" r="4"/><circle cx="560" cy="236" r="4"/><circle cx="560" cy="248" r="4"/>
+    <circle cx="560" cy="260" r="4"/><circle cx="560" cy="272" r="4"/><circle cx="560" cy="284" r="4"/>
+    <circle cx="560" cy="296" r="4"/>
+  </g>
+  <text x="530" y="326" font-size="14" fill="#7A6B63">壁（遠い）</text>
+  <!-- z arrow -->
+  <line x1="84" y1="288" x2="340" y2="288" stroke="#7A6B63" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="150" y="282" font-size="14" fill="#3D3029">z ＝ 奥行き（デプス値）</text>
+  <text x="40" y="350" font-size="14" fill="#3D3029">点が写る画素:  u = f · x / z + c   （上下左右前後 6 方向を撮る）</text>
+
+  <!-- Panel 2: splatting + z-buffer -->
+  <rect x="650" y="56" width="610" height="314" rx="8" fill="#FFFFFF" stroke="#E8C4AE" stroke-width="2"/>
+  <text x="670" y="86" font-size="16" font-weight="bold" fill="#D97757">② 点を円盤で塗り、各画素で一番手前を残す</text>
+  <!-- left grid with discs -->
+  <rect x="680" y="110" width="192" height="168" fill="#FBF7F0"/>
+  <g fill="#A8978E" opacity="0.55">
+    <circle cx="692" cy="122" r="13"/><circle cx="728" cy="122" r="13"/><circle cx="764" cy="122" r="13"/>
+    <circle cx="800" cy="122" r="13"/><circle cx="836" cy="122" r="13"/><circle cx="866" cy="122" r="13"/>
+    <circle cx="692" cy="158" r="13"/><circle cx="728" cy="158" r="13"/><circle cx="764" cy="158" r="13"/>
+    <circle cx="800" cy="158" r="13"/><circle cx="836" cy="158" r="13"/><circle cx="866" cy="158" r="13"/>
+    <circle cx="692" cy="194" r="13"/><circle cx="866" cy="194" r="13"/>
+    <circle cx="692" cy="230" r="13"/><circle cx="866" cy="230" r="13"/>
+    <circle cx="692" cy="266" r="13"/><circle cx="728" cy="266" r="13"/><circle cx="836" cy="266" r="13"/>
+    <circle cx="866" cy="266" r="13"/>
+  </g>
+  <g fill="#D97757" opacity="0.85">
+    <circle cx="740" cy="200" r="26"/><circle cx="790" cy="192" r="26"/>
+    <circle cx="815" cy="232" r="26"/><circle cx="765" cy="240" r="26"/>
+  </g>
+  <g stroke="#7A6B63" stroke-width="0.6" opacity="0.6">
+    <path d="M680 110 H872 M680 134 H872 M680 158 H872 M680 182 H872 M680 206 H872 M680 230 H872 M680 254 H872 M680 278 H872"/>
+    <path d="M680 110 V278 M704 110 V278 M728 110 V278 M752 110 V278 M776 110 V278 M800 110 V278 M824 110 V278 M848 110 V278 M872 110 V278"/>
+  </g>
+  <text x="680" y="302" font-size="14" fill="#3D3029">近い点ほど大きな円</text>
+  <text x="680" y="322" font-size="14" fill="#3D3029">半径 r = f · 点間隔 / z</text>
+  <line x1="886" y1="194" x2="936" y2="194" stroke="#7A6B63" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="878" y="180" font-size="14" fill="#7A6B63">手前優先</text>
+  <!-- right grid: resulting depth -->
+  <g stroke="#FFFFFF" stroke-width="1.5">
+    <rect x="950" y="110" width="192" height="168" fill="#E8C4AE"/>
+    <rect x="950" y="182" width="24" height="24" fill="#D97757"/>
+    <rect x="974" y="170" width="0" height="0" fill="#D97757"/>
+    <rect x="974" y="158" width="96" height="120" fill="#D97757"/>
+    <rect x="1070" y="182" width="24" height="72" fill="#D97757"/>
+    <rect x="950" y="206" width="24" height="24" fill="#D97757"/>
+  </g>
+  <g stroke="#FFFFFF" stroke-width="1" opacity="0.9">
+    <path d="M950 134 H1142 M950 158 H1142 M950 182 H1142 M950 206 H1142 M950 230 H1142 M950 254 H1142"/>
+    <path d="M974 110 V278 M998 110 V278 M1022 110 V278 M1046 110 V278 M1070 110 V278 M1094 110 V278 M1118 110 V278"/>
+  </g>
+  <rect x="950" y="292" width="16" height="16" fill="#D97757"/>
+  <text x="972" y="305" font-size="14" fill="#3D3029">1.2 m（机）</text>
+  <rect x="1066" y="292" width="16" height="16" fill="#E8C4AE"/>
+  <text x="1088" y="305" font-size="14" fill="#3D3029">4.0 m（壁）</text>
+  <text x="950" y="340" font-size="14" fill="#3D3029">＝ デプス画像（画素ごとの距離）</text>
+
+  <!-- Panel 3: see-through rejection -->
+  <rect x="20" y="386" width="610" height="314" rx="8" fill="#FFFFFF" stroke="#E8C4AE" stroke-width="2"/>
+  <text x="40" y="416" font-size="16" font-weight="bold" fill="#D97757">③ 点の隙間から奥が見えた画素を捨てる</text>
+  <line x1="50" y1="640" x2="560" y2="640" stroke="#7A6B63" stroke-width="1.5"/>
+  <g fill="#D97757">
+    <rect x="60" y="586" width="30" height="54"/><rect x="100" y="586" width="30" height="54"/>
+    <rect x="140" y="584" width="30" height="56"/><rect x="180" y="586" width="30" height="54"/>
+    <rect x="260" y="586" width="30" height="54"/><rect x="300" y="584" width="30" height="56"/>
+    <rect x="340" y="582" width="30" height="58"/><rect x="380" y="586" width="30" height="54"/>
+    <rect x="420" y="586" width="30" height="54"/><rect x="460" y="584" width="30" height="56"/>
+    <rect x="500" y="586" width="30" height="54"/>
+  </g>
+  <rect x="220" y="460" width="30" height="180" fill="#A8978E" opacity="0.5" stroke="#3D3029" stroke-dasharray="4,3"/>
+  <line x1="214" y1="470" x2="256" y2="512" stroke="#3D3029" stroke-width="3"/>
+  <line x1="256" y1="470" x2="214" y2="512" stroke="#3D3029" stroke-width="3"/>
+  <text x="264" y="470" font-size="14" fill="#3D3029">隙間から奥の壁（4.0 m）が見えた画素</text>
+  <text x="264" y="490" font-size="14" fill="#3D3029">→ 周りより明らかに遠いので捨てる</text>
+  <line x1="50" y1="570" x2="560" y2="570" stroke="#3D3029" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="290" y="562" font-size="14" fill="#3D3029">しきい値 ＝ 周囲 7×7 の最小 ×1.05 ＋ 余裕</text>
+  <text x="60" y="662" font-size="14" fill="#7A6B63">画素（横一列）　棒の高さ＝デプス</text>
+  <text x="40" y="688" font-size="14" fill="#3D3029">残すと TSDF が手前の机を「空いている」と誤って削ってしまう</text>
+
+  <!-- Panel 4: TSDF fusion -->
+  <rect x="650" y="386" width="610" height="314" rx="8" fill="#FFFFFF" stroke="#E8C4AE" stroke-width="2"/>
+  <text x="670" y="416" font-size="16" font-weight="bold" fill="#D97757">④ デプスを TSDF に積み上げ、0 の面をメッシュにする</text>
+  <rect x="668" y="506" width="30" height="28" rx="3" fill="#3D3029"/>
+  <polygon points="698,512 708,520 698,528" fill="#3D3029"/>
+  <text x="664" y="556" font-size="14" fill="#3D3029">カメラ</text>
+  <line x1="710" y1="520" x2="728" y2="520" stroke="#7A6B63" stroke-width="1.5" marker-end="url(#arr)"/>
+  <g font-size="14" text-anchor="middle">
+    <rect x="730" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="748" y="525" fill="#3D3029">+1</text>
+    <rect x="766" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="784" y="525" fill="#3D3029">+1</text>
+    <rect x="802" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="820" y="525" fill="#3D3029">+1</text>
+    <rect x="838" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="856" y="525" fill="#3D3029">+1</text>
+    <rect x="874" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="892" y="525" fill="#3D3029">+1</text>
+    <rect x="910" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="928" y="525" fill="#3D3029">+.7</text>
+    <rect x="946" y="502" width="36" height="36" fill="#E8C4AE" stroke="#FFFFFF" stroke-width="2"/><text x="964" y="525" fill="#3D3029">+.3</text>
+    <rect x="982" y="502" width="36" height="36" fill="#D97757" stroke="#FFFFFF" stroke-width="2"/><text x="1000" y="525" fill="#FFFFFF">−.1</text>
+    <rect x="1018" y="502" width="36" height="36" fill="#D97757" stroke="#FFFFFF" stroke-width="2"/><text x="1036" y="525" fill="#FFFFFF">−.5</text>
+    <rect x="1054" y="502" width="36" height="36" fill="#D97757" stroke="#FFFFFF" stroke-width="2"/><text x="1072" y="525" fill="#FFFFFF">−.9</text>
+    <rect x="1090" y="502" width="36" height="36" fill="#FFFFFF" stroke="#A8978E" stroke-dasharray="4,3"/><text x="1108" y="525" fill="#A8978E">?</text>
+    <rect x="1126" y="502" width="36" height="36" fill="#FFFFFF" stroke="#A8978E" stroke-dasharray="4,3"/><text x="1144" y="525" fill="#A8978E">?</text>
+  </g>
+  <line x1="986" y1="456" x2="986" y2="552" stroke="#3D3029" stroke-width="3"/>
+  <text x="986" y="450" font-size="14" fill="#3D3029" text-anchor="middle">表面（②のデプス値の位置）</text>
+  <path d="M910 492 V486 H1090 V492" fill="none" stroke="#7A6B63" stroke-width="1.5"/>
+  <text x="1096" y="490" font-size="14" fill="#7A6B63">打ち切り幅 τ</text>
+  <rect x="680" y="576" width="16" height="16" fill="#E8C4AE"/>
+  <text x="702" y="589" font-size="14" fill="#3D3029">＋：表面より手前（空いている）</text>
+  <rect x="940" y="576" width="16" height="16" fill="#D97757"/>
+  <text x="962" y="589" font-size="14" fill="#3D3029">−：表面より奥</text>
+  <rect x="1100" y="576" width="16" height="16" fill="#FFFFFF" stroke="#A8978E" stroke-dasharray="3,2"/>
+  <text x="1122" y="589" font-size="14" fill="#3D3029">？：見えない</text>
+  <text x="670" y="632" font-size="14" fill="#3D3029">何百枚ものデプス画像で、ボクセルごとにこの値を平均する</text>
+  <text x="670" y="658" font-size="14" fill="#3D3029">→ ＋ と − の境目（値 0）を Marching Cubes で面にする</text>
+  <text x="670" y="684" font-size="14" fill="#7A6B63">（どのカメラからも見えない所は ? のまま ＝ 穴になる）</text>
+</svg>
